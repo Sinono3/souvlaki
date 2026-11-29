@@ -16,6 +16,14 @@ Types of changes:
 
 ## [Unreleased]
 
+### Added
+
+- Report the playback rate
+  - New `MediaControls::set_playback_rate(f64)` on every platform
+  - macOS/iOS publish `MPNowPlayingInfoPropertyPlaybackRate` (zero while paused or stopped) and a default rate of 1.0
+  - Windows sets `SystemMediaTransportControls::PlaybackRate`
+  - MPRIS reports `Rate`, and widens `MinimumRate`/`MaximumRate` to include it
+
 ## [0.9.3]
 
 ### Fixed

@@ -38,3 +38,21 @@ pub enum Error {
     #[error("D-Bus service thread panicked")]
     ThreadPanicked,
 }
+
+/// The `MinimumRate` and `MaximumRate` to report for `rate`. MPRIS wants the
+/// rate inside them and normal speed (1.0) always allowed.
+fn rate_range(rate: f64) -> (f64, f64) {
+    (rate.min(1.0), rate.max(1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rate_range;
+
+    #[test]
+    fn rate_range_holds_the_rate_and_normal_speed() {
+        assert_eq!(rate_range(1.0), (1.0, 1.0));
+        assert_eq!(rate_range(1.5), (1.0, 1.5));
+        assert_eq!(rate_range(0.5), (0.5, 1.0));
+    }
+}

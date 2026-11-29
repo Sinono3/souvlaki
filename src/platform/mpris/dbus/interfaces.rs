@@ -9,6 +9,7 @@ use dbus_crossroads::{Crossroads, IfaceBuilder};
 
 use crate::{MediaControlEvent, MediaPlayback, MediaPosition, SeekDirection};
 
+use super::super::rate_range;
 use super::controls::{ServiceState, create_metadata_dict};
 
 // TODO: This type is super messed up, but it's the only way to get seeking working properly
@@ -136,7 +137,12 @@ where
             })
             .emits_changed_true();
 
-        b.property("Rate").get(|_, _| Ok(1.0)).emits_changed_true();
+        b.property("Rate")
+            .get({
+                let state = state.clone();
+                move |_, _| Ok(state.lock().unwrap().rate)
+            })
+            .emits_changed_true();
 
         b.property("Metadata")
             .get({
@@ -182,10 +188,16 @@ where
         });
 
         b.property("MinimumRate")
-            .get(|_, _| Ok(1.0))
+            .get({
+                let state = state.clone();
+                move |_, _| Ok(rate_range(state.lock().unwrap().rate).0)
+            })
             .emits_changed_true();
         b.property("MaximumRate")
-            .get(|_, _| Ok(1.0))
+            .get({
+                let state = state.clone();
+                move |_, _| Ok(rate_range(state.lock().unwrap().rate).1)
+            })
             .emits_changed_true();
 
         b.property("CanGoNext")

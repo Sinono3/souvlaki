@@ -40,12 +40,18 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// A handle to OS media controls.
-pub struct MediaControls;
+pub struct MediaControls {
+    rate: f64,
+    playing: bool,
+}
 
 impl MediaControls {
     /// Create media controls with the specified config.
     pub fn new(_config: PlatformConfig) -> Result<Self, Error> {
-        Ok(Self)
+        Ok(Self {
+            rate: 1.0,
+            playing: false,
+        })
     }
 
     /// Attach the media control events to a handler.
@@ -65,14 +71,31 @@ impl MediaControls {
 
     /// Set the current playback status.
     pub fn set_playback(&mut self, playback: MediaPlayback) -> Result<(), Error> {
-        unsafe { set_playback_status(playback) };
+        self.playing = matches!(playback, MediaPlayback::Playing { .. });
+        unsafe { set_playback_status(playback, self.published_rate()) };
         Ok(())
     }
 
     /// Set the metadata of the currently playing media item.
     pub fn set_metadata(&mut self, metadata: MediaMetadata) -> Result<(), Error> {
-        unsafe { set_playback_metadata(metadata) };
+        unsafe { set_playback_metadata(metadata, self.published_rate()) };
         Ok(())
+    }
+
+    /// Set the playback rate (1.0 is normal speed).
+    ///
+    /// The rate should be positive and finite. The system extrapolates the
+    /// elapsed time from the position and rate published together, so the
+    /// rate is published with the next [`Self::set_playback`] that carries a
+    /// progress (and with [`Self::set_metadata`]). Call `set_playback` with
+    /// the current progress after changing the rate.
+    pub fn set_playback_rate(&mut self, rate: f64) -> Result<(), Error> {
+        self.rate = rate;
+        Ok(())
+    }
+
+    fn published_rate(&self) -> f64 {
+        published_rate(self.playing, self.rate)
     }
 
     /// Publish the current shuffle state and enable its remote command.
@@ -96,6 +119,12 @@ impl MediaControls {
 const MPNowPlayingPlaybackStatePlaying: usize = 1;
 const MPNowPlayingPlaybackStatePaused: usize = 2;
 const MPNowPlayingPlaybackStateStopped: usize = 3;
+
+/// The `MPNowPlayingInfoPropertyPlaybackRate` to publish: the rate while
+/// playing, and zero otherwise, so the elapsed time does not advance.
+fn published_rate(playing: bool, rate: f64) -> f64 {
+    if playing { rate } else { 0.0 }
+}
 
 // MPRemoteCommandHandlerStatus
 const MPRemoteCommandHandlerStatusSuccess: isize = 0;
@@ -132,9 +161,11 @@ unsafe extern "C" {
     static MPMediaItemPropertyArtwork: Id; // NSString
     static MPMediaItemPropertyPlaybackDuration: Id; // NSString
     static MPNowPlayingInfoPropertyElapsedPlaybackTime: Id; // NSString
+    static MPNowPlayingInfoPropertyPlaybackRate: Id; // NSString
+    static MPNowPlayingInfoPropertyDefaultPlaybackRate: Id; // NSString
 }
 
-unsafe fn set_playback_status(playback: MediaPlayback) {
+unsafe fn set_playback_status(playback: MediaPlayback, rate: f64) {
     unsafe {
         let media_center: Id = msg_send!(class!(MPNowPlayingInfoCenter), defaultCenter);
         let state = match playback {
@@ -150,14 +181,14 @@ unsafe fn set_playback_status(playback: MediaPlayback) {
             progress: Some(progress),
         } = playback
         {
-            set_playback_progress(progress.0);
+            set_playback_progress(progress.0, rate);
         }
     }
 }
 
 static GLOBAL_METADATA_COUNTER: AtomicUsize = AtomicUsize::new(1);
 
-unsafe fn set_playback_metadata(metadata: MediaMetadata) {
+unsafe fn set_playback_metadata(metadata: MediaMetadata, rate: f64) {
     unsafe {
         let prev_counter = GLOBAL_METADATA_COUNTER.fetch_add(1, Ordering::SeqCst);
         let media_center: Id = msg_send!(class!(MPNowPlayingInfoCenter), defaultCenter);
@@ -188,6 +219,7 @@ unsafe fn set_playback_metadata(metadata: MediaMetadata) {
             let _: () = msg_send!(now_playing, setObject: ns_number(duration.as_secs_f64())
                                                   forKey: MPMediaItemPropertyPlaybackDuration);
         }
+        set_rate_entries(now_playing, rate);
         let _: () = msg_send!(media_center, setNowPlayingInfo: now_playing);
         if let Some(cover_url) = metadata.cover_url {
             let cover_url = cover_url.to_owned();
@@ -228,7 +260,7 @@ unsafe fn set_playback_artwork(artwork: Id) {
     }
 }
 
-unsafe fn set_playback_progress(progress: Duration) {
+unsafe fn set_playback_progress(progress: Duration, rate: f64) {
     unsafe {
         let media_center: Id = msg_send!(class!(MPNowPlayingInfoCenter), defaultCenter);
         let now_playing: Id = msg_send!(class!(NSMutableDictionary), dictionary);
@@ -236,7 +268,19 @@ unsafe fn set_playback_progress(progress: Duration) {
         let _: () = msg_send!(now_playing, addEntriesFromDictionary: prev_now_playing);
         let _: () = msg_send!(now_playing, setObject: ns_number(progress.as_secs_f64())
                                               forKey: MPNowPlayingInfoPropertyElapsedPlaybackTime);
+        set_rate_entries(now_playing, rate);
         let _: () = msg_send!(media_center, setNowPlayingInfo: now_playing);
+    }
+}
+
+/// Write the playback rate, against a default rate of 1.0, into a
+/// now-playing info dictionary.
+unsafe fn set_rate_entries(now_playing: Id, rate: f64) {
+    unsafe {
+        let _: () = msg_send!(now_playing, setObject: ns_number(rate)
+                                              forKey: MPNowPlayingInfoPropertyPlaybackRate);
+        let _: () = msg_send!(now_playing, setObject: ns_number(1.0)
+                                              forKey: MPNowPlayingInfoPropertyDefaultPlaybackRate);
     }
 }
 
@@ -506,5 +550,80 @@ mod tests {
         assert_eq!(shuffle_type(Some(true)), 1);
         assert_eq!(shuffle_type(Some(false)), 0);
         assert_eq!(shuffle_type(None), 0);
+    }
+
+    #[test]
+    fn rate_is_published_while_playing_and_zero_otherwise() {
+        assert_eq!(published_rate(true, 1.5), 1.5);
+        assert_eq!(published_rate(false, 1.5), 0.0);
+    }
+
+    unsafe fn published_number(key: Id) -> Option<f64> {
+        unsafe {
+            let media_center: Id = msg_send!(class!(MPNowPlayingInfoCenter), defaultCenter);
+            let now_playing: Id = msg_send!(media_center, nowPlayingInfo);
+            if now_playing.is_null() {
+                return None;
+            }
+            let number: Id = msg_send!(now_playing, objectForKey: key);
+            if number.is_null() {
+                return None;
+            }
+            Some(msg_send![number, doubleValue])
+        }
+    }
+
+    // One test, since the now-playing info is process-wide.
+    #[test]
+    fn now_playing_info_carries_the_playback_rate() {
+        let mut controls = MediaControls::new(PlatformConfig {
+            display_name: "souvlaki test",
+            dbus_name: "souvlaki_test",
+            hwnd: None,
+        })
+        .unwrap();
+        let progress = Some(MediaPosition(Duration::from_secs(10)));
+        let rate = || unsafe { published_number(MPNowPlayingInfoPropertyPlaybackRate) };
+        let default_rate =
+            || unsafe { published_number(MPNowPlayingInfoPropertyDefaultPlaybackRate) };
+        let elapsed = || unsafe { published_number(MPNowPlayingInfoPropertyElapsedPlaybackTime) };
+
+        controls.set_playback_rate(1.5).unwrap();
+        controls
+            .set_playback(MediaPlayback::Playing { progress })
+            .unwrap();
+        assert_eq!(rate(), Some(1.5));
+        assert_eq!(default_rate(), Some(1.0));
+        assert_eq!(elapsed(), Some(10.0));
+
+        // New metadata replaces the info, and keeps the rate.
+        controls
+            .set_metadata(MediaMetadata {
+                title: Some("When The Sun Hits"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rate(), Some(1.5));
+
+        controls
+            .set_playback(MediaPlayback::Paused { progress })
+            .unwrap();
+        assert_eq!(rate(), Some(0.0));
+        assert_eq!(elapsed(), Some(10.0));
+
+        // Without a progress, the info is left alone.
+        controls.set_playback_rate(1.0).unwrap();
+        controls
+            .set_playback(MediaPlayback::Playing { progress: None })
+            .unwrap();
+        assert_eq!(rate(), Some(0.0));
+        assert_eq!(elapsed(), Some(10.0));
+
+        let progress = Some(MediaPosition(Duration::from_secs(12)));
+        controls
+            .set_playback(MediaPlayback::Playing { progress })
+            .unwrap();
+        assert_eq!(rate(), Some(1.0));
+        assert_eq!(elapsed(), Some(12.0));
     }
 }
