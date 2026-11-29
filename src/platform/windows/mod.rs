@@ -177,6 +177,15 @@ impl MediaControls {
         Ok(())
     }
 
+    /// Set the playback rate (1.0 is normal speed).
+    ///
+    /// The rate should be positive and finite. Call [`Self::set_playback`]
+    /// with the current progress after changing it.
+    pub fn set_playback_rate(&mut self, rate: f64) -> Result<(), Error> {
+        self.controls.SetPlaybackRate(rate)?;
+        Ok(())
+    }
+
     /// Set the metadata of the currently playing media item.
     pub fn set_metadata(&mut self, metadata: MediaMetadata) -> Result<(), Error> {
         let properties = self.display_updater.MusicProperties()?;

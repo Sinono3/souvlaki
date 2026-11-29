@@ -31,6 +31,7 @@ enum InternalEvent {
     ChangeMetadata(OwnedMetadata),
     ChangePlayback(MediaPlayback),
     ChangeVolume(f64),
+    ChangeRate(f64),
     Kill,
 }
 
@@ -40,6 +41,7 @@ pub struct ServiceState {
     pub metadata_dict: HashMap<String, Variant<Box<dyn RefArg>>>,
     pub playback_status: MediaPlayback,
     pub volume: f64,
+    pub rate: f64,
 }
 
 impl ServiceState {
@@ -190,6 +192,14 @@ impl MediaControls {
         self.send_internal_event(InternalEvent::ChangeVolume(volume))
     }
 
+    /// Set the playback rate (1.0 is normal speed).
+    ///
+    /// The rate should be positive and finite. Call [`Self::set_playback`]
+    /// with the current progress after changing it.
+    pub fn set_playback_rate(&mut self, rate: f64) -> Result<(), Error> {
+        self.send_internal_event(InternalEvent::ChangeRate(rate))
+    }
+
     fn send_internal_event(&mut self, event: InternalEvent) -> Result<(), Error> {
         let thread = &self.thread.as_ref().ok_or(Error::ThreadNotRunning)?;
         thread
@@ -213,6 +223,7 @@ where
         metadata_dict: create_metadata_dict(&Default::default()),
         playback_status: MediaPlayback::Stopped,
         volume: 1.0,
+        rate: 1.0,
     }));
     let event_handler = Arc::new(Mutex::new(event_handler));
     let seeked_signal = Arc::new(Mutex::new(None));
@@ -257,6 +268,14 @@ where
                     let mut state = state.lock().unwrap();
                     state.volume = volume;
                     changed_properties.insert("Volume".to_owned(), Variant(Box::new(volume)));
+                }
+                InternalEvent::ChangeRate(rate) => {
+                    let mut state = state.lock().unwrap();
+                    state.rate = rate;
+                    let (minimum, maximum) = super::super::rate_range(rate);
+                    changed_properties.insert("Rate".to_owned(), Variant(Box::new(rate)));
+                    changed_properties.insert("MinimumRate".to_owned(), Variant(Box::new(minimum)));
+                    changed_properties.insert("MaximumRate".to_owned(), Variant(Box::new(maximum)));
                 }
                 _ => (),
             }
