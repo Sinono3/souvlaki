@@ -338,42 +338,51 @@ impl MediaControls for Windows {
         } = metadata;
 
         let display = &self.display_updater;
-        let music = display.MusicProperties()?;
-        let image = display.ImageProperties()?;
-        let video = display.VideoProperties()?;
+        let media_type = media_type_windows.unwrap_or(MediaTypeWindows::Music);
         let h = HSTRING::from;
         let to_u32 = |x| (x as u32);
 
-        display.SetType(
-            media_type_windows
-                .unwrap_or(MediaTypeWindows::Music)
-                .into_native(),
-        )?;
+        // The type has to be set first: Windows rejects access to any properties
+        // object that doesn't match the current type (ERROR_NOT_SUPPORTED).
+        display.SetType(media_type.clone().into_native())?;
         meta!(display, SetAppMediaId, app_media_id, ref h);
-        meta!(music, SetTitle, title, ref h);
-        meta!(music, SetArtist, artist, ref h);
-        meta!(music, SetAlbumTitle, album_title, ref h);
-        meta!(music, SetAlbumArtist, album_artist, ref h);
-        meta!(music, SetTrackNumber, track_number, to_u32);
-        meta!(music, SetAlbumTrackCount, album_track_count, to_u32);
-        meta!(video, SetTitle, title, ref h);
-        meta!(video, SetSubtitle, subtitle, ref h);
-        meta!(image, SetTitle, title, ref h);
-        meta!(image, SetSubtitle, subtitle, ref h);
 
         // TODO: We should allow setting shared Image and Video genres separately.
-        if let Some(genres) = genres {
-            let genres = genres.into_iter().map(HSTRING::from);
-            let genres_windows_music = music.Genres()?;
-            let genres_windows_video = video.Genres()?;
+        macro_rules! set_genres {
+            ($properties:ident) => {
+                if let Some(ref genres) = genres {
+                    let target = $properties.Genres()?;
+                    target.Clear()?;
+                    for genre in genres {
+                        target.Append(&h(genre.clone()))?;
+                    }
+                }
+            };
+        }
 
-            // Kinda clunky, but ok.
-            genres_windows_music.Clear()?;
-            genres_windows_video.Clear()?;
-            for genre in genres {
-                genres_windows_music.Append(&genre)?;
-                genres_windows_video.Append(&genre)?;
+        match media_type {
+            MediaTypeWindows::Music => {
+                let music = display.MusicProperties()?;
+                meta!(music, SetTitle, title, ref h);
+                meta!(music, SetArtist, artist, ref h);
+                meta!(music, SetAlbumTitle, album_title, ref h);
+                meta!(music, SetAlbumArtist, album_artist, ref h);
+                meta!(music, SetTrackNumber, track_number, to_u32);
+                meta!(music, SetAlbumTrackCount, album_track_count, to_u32);
+                set_genres!(music);
             }
+            MediaTypeWindows::Video => {
+                let video = display.VideoProperties()?;
+                meta!(video, SetTitle, title, ref h);
+                meta!(video, SetSubtitle, subtitle, ref h);
+                set_genres!(video);
+            }
+            MediaTypeWindows::Image => {
+                let image = display.ImageProperties()?;
+                meta!(image, SetTitle, title, ref h);
+                meta!(image, SetSubtitle, subtitle, ref h);
+            }
+            MediaTypeWindows::Unknown => {}
         }
 
         let duration = duration.unwrap_or_default();

@@ -18,6 +18,10 @@ Types of changes:
 
 - MSRV increased to 1.77 (due to `windows` and `zbus`)
 
+### Fixed
+
+- windows: Set the media type before accessing the display properties, so `set_metadata` no longer fails with `0x80070032`
+
 ## [0.8.3]
 
 ### Added
